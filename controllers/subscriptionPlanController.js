@@ -124,7 +124,17 @@ exports.updateSubscriptionPlan = async (req, res) => {
       if (typeof intervalCount === 'number') plan.intervalCount = intervalCount;
       if (typeof trialPeriodDays === 'number') plan.trialPeriodDays = trialPeriodDays;
 
-      // Ensure product exists, then create a NEW price and replace stripePriceId
+      // Ensure product exists, then create a NEW price and replace stripePriceId.
+      // A stored product id that this Stripe account doesn't have (e.g. a seeded
+      // placeholder) is treated like a missing one, as ensurePlanPrice does.
+      if (plan.stripeProductId) {
+        try {
+          await stripe.products.retrieve(plan.stripeProductId);
+        } catch (error) {
+          if (error.code !== 'resource_missing') throw error;
+          plan.stripeProductId = undefined;
+        }
+      }
       if (!plan.stripeProductId) {
         const product = await stripe.products.create({
           name: plan.name,
