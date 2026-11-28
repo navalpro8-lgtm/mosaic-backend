@@ -238,7 +238,19 @@ async function syncBusinessFromOnboarding({
     onboarding.businessId.toString() !== business._id.toString()
   ) {
     onboarding.businessId = business._id;
-    await onboarding.save();
+    // Single-field $set (like the Subscription link below): a full save()
+    // re-validates the whole onboarding document, and a legacy record that
+    // fails today's validation would throw AFTER the Business was created,
+    // leaving it unlinked. Fall back to save() for non-model callers.
+    const OnboardingModel = onboarding.constructor;
+    if (onboarding._id && typeof OnboardingModel?.updateOne === 'function') {
+      await OnboardingModel.updateOne(
+        { _id: onboarding._id },
+        { $set: { businessId: business._id } }
+      );
+    } else {
+      await onboarding.save();
+    }
   }
 
   // Keep the reverse linkage in sync so subscription → business lookups work.
