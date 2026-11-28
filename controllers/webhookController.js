@@ -11,6 +11,16 @@ const {
 } = require('../utils/sendOrderPaidConfirmation');
 const { sendVendorTierWelcomeSMS } = require('../utils/telnyxService');
 const { triggerTierWelcomeNotifications } = require('../utils/vendorTierWelcomeEmail');
+const { syncBusinessAfterActivation } = require('../utils/syncBusinessAfterActivation');
+
+// #410: create the Business for a vendor whose profile was completed before the plan was paid.
+const syncBusinessForActivatedSubscription = (subscription) =>
+  syncBusinessAfterActivation({
+    userId: subscription?.userId,
+    VendorOnboarding: require('../models/VendorOnboardingStage1'),
+    Business: require('../models/Business'),
+    Subscription,
+  });
 const {
   ACTIVE_STRIPE_SUBSCRIPTION_STATUSES,
   activateSubscriptionFromPaidInvoice,
@@ -403,6 +413,7 @@ const handleSubscriptionWebhook = async (req, res) => {
           Subscription,
           invoice: event.data.object,
           onActivated: triggerTierWelcomeNotifications,
+          afterActivation: syncBusinessForActivatedSubscription,
         });
         if (result.retryable) {
           return res.status(500).send({ received: false, retry: result.reason });
@@ -440,6 +451,7 @@ const handleSubscriptionWebhook = async (req, res) => {
           Subscription,
           invoice: latestInvoice,
           onActivated: triggerTierWelcomeNotifications,
+          afterActivation: syncBusinessForActivatedSubscription,
         });
       } catch (error) {
         console.error(`Error handling ${event.type}:`, error);

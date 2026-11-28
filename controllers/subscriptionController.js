@@ -3,6 +3,16 @@ const Subscription = require('../models/Subscription');
 const SubscriptionPlan = require('../models/SubscriptionPlan');
 const { ensurePlanPrice } = require('../helpers/stripePlan'); // ← ADD THIS
 const { triggerTierWelcomeNotifications } = require('../utils/vendorTierWelcomeEmail');
+const { syncBusinessAfterActivation } = require('../utils/syncBusinessAfterActivation');
+
+// #410: create the Business for a vendor whose profile was completed before the plan was paid.
+const syncBusinessForActivatedSubscription = (subscription) =>
+  syncBusinessAfterActivation({
+    userId: subscription?.userId,
+    VendorOnboarding: require('../models/VendorOnboardingStage1'),
+    Business: require('../models/Business'),
+    Subscription,
+  });
 const {
   ACTIVE_STRIPE_SUBSCRIPTION_STATUSES,
   activateSubscriptionFromPaidInvoice,
@@ -86,6 +96,7 @@ async function resumePendingSubscription({ userId, planId, applicationId }) {
       Subscription,
       invoice,
       onActivated: triggerTierWelcomeNotifications,
+          afterActivation: syncBusinessForActivatedSubscription,
     });
     return { pending: result.subscription || pending, stripeSubscription, clientSecret: null, active: true };
   }

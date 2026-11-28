@@ -44,6 +44,7 @@ async function activateSubscriptionFromPaidInvoice({
   Subscription,
   invoice,
   onActivated,
+  afterActivation,
   logger = console,
 }) {
   if (!invoice || invoice.status !== 'paid') {
@@ -89,6 +90,15 @@ async function activateSubscriptionFromPaidInvoice({
   logger.log?.(`Subscription ${updated._id} activated from paid invoice ${invoice.id}`);
   if (typeof onActivated === 'function') {
     onActivated(updated);
+  }
+  if (typeof afterActivation === 'function') {
+    // Follow-up work (e.g. #410 Business sync). Must never undo or fail the
+    // activation that already happened.
+    try {
+      await afterActivation(updated);
+    } catch (error) {
+      logger.error?.('afterActivation failed:', error?.message || error);
+    }
   }
   return { activated: true, subscription: updated };
 }
