@@ -28,6 +28,7 @@ Repository root: [README.md](../README.md). Deployment entry point: [../DEPLOYME
 
 | Question | Read |
 | --- | --- |
+| I'm an agent: what do I read first? | [AGENT_CONTEXT_INDEX.md](AGENT_CONTEXT_INDEX.md) |
 | Where are we today? | [MVP_BACKEND_PROGRAM_STATUS.md](MVP_BACKEND_PROGRAM_STATUS.md) |
 | What docs changed or became historical? | [DOCUMENTATION_CONSOLIDATION_2026_06_28.md](DOCUMENTATION_CONSOLIDATION_2026_06_28.md) |
 | What is the platform supposed to do? | [PLATFORM_OPERATING_MODEL.md](PLATFORM_OPERATING_MODEL.md) |
@@ -94,6 +95,17 @@ Repository root: [README.md](../README.md). Deployment entry point: [../DEPLOYME
 ---
 
 ## Historical / Evidence Only
+
+### July 6 Controlled Production UAT (historical)
+
+July 6 UAT and audit documents, indexed with context in [AGENT_CONTEXT_INDEX.md](AGENT_CONTEXT_INDEX.md#july-6-uat-and-audit-documents-historical-evidence). The isolated staging environment has since replaced that controlled-production posture.
+
+| Document | Use for |
+| --- | --- |
+| [uat/JULY_6_PRODUCTION_UAT_CHECKLIST.md](uat/JULY_6_PRODUCTION_UAT_CHECKLIST.md) | Production UAT checklist |
+| [audit/JULY_6_DOCS_TO_CODE_CONFORMANCE_AUDIT.md](audit/JULY_6_DOCS_TO_CODE_CONFORMANCE_AUDIT.md) | Docs-to-code conformance audit |
+| [release/JULY_6_CONTROLLED_PRODUCTION_UAT_PLAN.md](release/JULY_6_CONTROLLED_PRODUCTION_UAT_PLAN.md) | Release/readiness plan |
+| [release/STAGING_ENVIRONMENT_AUDIT.md](release/STAGING_ENVIRONMENT_AUDIT.md) | Staging environment audit (July) |
 
 Use [archive/README.md](archive/README.md) for old batch audits, smoke packs, proof packs, and dated deployment evidence. These files preserve history and should not be deleted casually.
 
