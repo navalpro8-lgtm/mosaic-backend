@@ -131,20 +131,27 @@ exports.updateSubscriptionPlan = async (req, res) => {
         try {
           await stripe.products.retrieve(plan.stripeProductId);
         } catch (error) {
-          if (error.code !== 'resource_missing') throw error;
+          if (error.code !== 'resource_missing' && error.statusCode !== 404) throw error;
           plan.stripeProductId = undefined;
         }
       }
       if (!plan.stripeProductId) {
-        const product = await stripe.products.create({
-          name: plan.name,
-          metadata: { planId: String(plan._id) },
-        });
+        // Idempotency keys: a retry after a timeout (Stripe created the
+        // object but plan.save() didn't run) returns the same object
+        // instead of creating a duplicate product or price.
+        const product = await stripe.products.create(
+          {
+            name: plan.name,
+            metadata: { planId: String(plan._id) },
+          },
+          { idempotencyKey: `plan-product:${plan._id}` }
+        );
         plan.stripeProductId = product.id;
       }
 
+      const unitAmount = Math.round(plan.price * 100);
       const newPrice = await stripe.prices.create({
-        unit_amount: Math.round(plan.price * 100),
+        unit_amount: unitAmount,
         currency: plan.currency,
         recurring: {
           interval: plan.interval,
@@ -154,6 +161,8 @@ exports.updateSubscriptionPlan = async (req, res) => {
         product: plan.stripeProductId,
         nickname: plan.name,
         metadata: { planId: String(plan._id) },
+      }, {
+        idempotencyKey: `plan-price:${plan._id}:${unitAmount}:${plan.currency}:${plan.interval}:${plan.intervalCount}:${plan.trialPeriodDays || 0}`,
       });
 
       // Switch the plan to use the new price (existing subscribers remain on old price)
