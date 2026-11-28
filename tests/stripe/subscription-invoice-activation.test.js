@@ -113,6 +113,13 @@ function loadWithMocks(targetPath, { stripeClient, Subscription }) {
       return () => stripeClient;
     }
     if (request === '../models/Subscription') return Subscription;
+    // #410 follow-up sync (lazy require at call time): no onboarding, so no Business work.
+    if (request === '../models/VendorOnboardingStage1') {
+      return { findOne: () => ({ sort: async () => null }) };
+    }
+    if (request === '../models/Business') {
+      return { findOne: () => ({ select: () => ({ lean: async () => null }) }) };
+    }
     if (request === '../models/SubscriptionPlan') {
       return {
         findById: async () => ({ _id: 'plan_launch', price: 99, currency: 'usd', durationInDays: 365 }),

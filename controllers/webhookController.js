@@ -14,11 +14,13 @@ const { triggerTierWelcomeNotifications } = require('../utils/vendorTierWelcomeE
 const { syncBusinessAfterActivation } = require('../utils/syncBusinessAfterActivation');
 
 // #410: create the Business for a vendor whose profile was completed before the plan was paid.
+const VendorOnboardingStage1 = require('../models/VendorOnboardingStage1');
+const Business = require('../models/Business');
 const syncBusinessForActivatedSubscription = (subscription) =>
   syncBusinessAfterActivation({
     userId: subscription?.userId,
-    VendorOnboarding: require('../models/VendorOnboardingStage1'),
-    Business: require('../models/Business'),
+    VendorOnboarding: VendorOnboardingStage1,
+    Business,
     Subscription,
   });
 const {
