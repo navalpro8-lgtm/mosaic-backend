@@ -1,6 +1,7 @@
 const Stripe = require('stripe');
 const Business = require('../models/Business'); // adjust path if needed
 const Subscription = require('../models/Subscription'); // adjust path if needed
+const SubscriptionPlan = require('../models/SubscriptionPlan');
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, { apiVersion: '2024-06-20' });
 
@@ -98,6 +99,54 @@ function mapSub(s) {
     status: s.status,
     currentPeriodEnd: new Date((s.current_period_end ?? 0) * 1000).toISOString(),
     cancelAtPeriodEnd: !!s.cancel_at_period_end,
+    source: 'stripe',
+  };
+}
+
+// Stable, non-sensitive identifier of a Stripe failure. Never the message,
+// which can echo ids or request details.
+function stripeErrorCode(err) {
+  return String(err?.code || err?.type || err?.statusCode || err?.name || 'unknown').slice(0, 64);
+}
+
+function logStripeLookupFailure(step, biz, err) {
+  console.warn('[subscriptions/current] Stripe lookup failed', JSON.stringify({
+    step,
+    businessId: idString(biz?._id),
+    code: stripeErrorCode(err),
+  }));
+}
+
+/**
+ * The local Subscription the dashboard already shows (business.subscriptionId),
+ * as a SubscriptionSummary. Used when Stripe has no subscription for this
+ * business, e.g. a comped/admin-assigned plan, a synthetic staging fixture, or
+ * a subscription in another Stripe account. Not cancellable through Stripe:
+ * source 'local' tells the client to hide Cancel/Resume.
+ */
+async function mapLocalSub(localSub) {
+  if (!localSub) return null;
+  let plan = null;
+  if (localSub.subscriptionPlanId) {
+    try {
+      plan = await SubscriptionPlan.findById(localSub.subscriptionPlanId);
+    } catch (_) {
+      plan = null;
+    }
+  }
+  const price = Number(plan?.price);
+  return {
+    id: idString(localSub._id),
+    planId: idString(plan?._id || localSub.subscriptionPlanId),
+    planName: plan?.name || 'Subscription',
+    price: Number.isFinite(price) ? price : 0,
+    currency: String(plan?.currency || 'usd').toUpperCase(),
+    interval: plan?.interval || 'year',
+    intervalCount: plan?.intervalCount || 1,
+    status: localSub.status || 'active',
+    currentPeriodEnd: localSub.endDate ? new Date(localSub.endDate).toISOString() : null,
+    cancelAtPeriodEnd: false,
+    source: 'local',
   };
 }
 
@@ -121,27 +170,51 @@ exports.getCurrentSubscriptionForBusiness = async (req, res) => {
 
     // try direct by stored subscription id first
     let sub = null;
+    let stripeFailed = false;
     if (stripeSubscriptionId) {
       try {
         sub = await stripe.subscriptions.retrieve(stripeSubscriptionId, {
           expand: ['items.data.price.product'],
         });
         await backfillStripePointers(biz, sub);
-      } catch (_) { /* fall through */ }
+      } catch (err) {
+        stripeFailed = true;
+        logStripeLookupFailure('retrieve', biz, err);
+      }
     }
 
     // otherwise list by customer
     if (!sub && biz.stripeCustomerId) {
-      const list = await stripe.subscriptions.list({
-        customer: biz.stripeCustomerId,
-        status: 'all',
-        expand: ['data.items.data.price.product'],
-        limit: 10,
-      });
-      sub = pickPreferredSubscription(list.data);
+      try {
+        const list = await stripe.subscriptions.list({
+          customer: biz.stripeCustomerId,
+          status: 'all',
+          expand: ['data.items.data.price.product'],
+          limit: 10,
+        });
+        sub = pickPreferredSubscription(list.data);
+      } catch (err) {
+        stripeFailed = true;
+        logStripeLookupFailure('list', biz, err);
+      }
     }
 
-    return res.status(200).json({ success: true, subscription: mapSub(sub) });
+    if (sub) return res.status(200).json({ success: true, subscription: mapSub(sub) });
+
+    // Stripe has nothing for this business: show the same local subscription
+    // the dashboard shows, instead of "no subscription" (#498 BUG-06).
+    if (localSub) {
+      return res.status(200).json({ success: true, subscription: await mapLocalSub(localSub) });
+    }
+    if (stripeFailed) {
+      // A lookup failure is not "no subscription": let the client say so.
+      return res.status(502).json({
+        success: false,
+        code: 'SUBSCRIPTION_LOOKUP_FAILED',
+        message: 'We could not load your subscription right now. Please try again.',
+      });
+    }
+    return res.status(200).json({ success: true, subscription: null });
   } catch (err) {
     console.error('getCurrentSubscriptionForBusiness error:', err);
     return res.status(500).json({ success: false, message: err.message || 'Stripe error' });
