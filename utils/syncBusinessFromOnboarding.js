@@ -220,6 +220,28 @@ async function resolveSubscription({ Subscription, userId, business }) {
     (await newest({ userId, status: 'active', businessId: null }));
 }
 
+// The onboarding record is per user. For a business other than the one it is
+// linked to (a sibling business), a sync writes only these profile fields, and
+// only those the explicit Edit Profile save for that business sent (so they are
+// that business's values, not leftovers from the per-user record). Name, slug,
+// listing type, email, phone, address and social links are never copied onto a
+// sibling (#498: viewing Vendor A Services renamed it to "Vendor A Goods").
+const SIBLING_PROFILE_FIELDS = Object.freeze({
+  businessBio: 'description',
+  businessProfileImage: 'logo',
+  featureBanner: 'coverImage',
+  language: 'language',
+});
+
+function isSiblingTarget(target, onboarding) {
+  return (
+    Boolean(target.business) &&
+    target.via === 'explicit' &&
+    Boolean(onboarding?.businessId) &&
+    String(onboarding.businessId) !== String(target.business._id)
+  );
+}
+
 function assignIfPresent(target, field, value) {
   if (hasText(value)) target[field] = typeof value === 'string' ? value.trim() : value;
 }
@@ -230,8 +252,12 @@ async function syncBusinessFromOnboarding({
   Business,
   Subscription,
   businessId,
+  // Onboarding field names this save request actually sent. Required for a
+  // sibling business: only those profile fields are written to it.
+  requestFields,
 }) {
   const target = await resolveTargetBusiness({ Business, userId, businessId, onboarding });
+  const sibling = isSiblingTarget(target, onboarding);
   let business = target.business;
 
   const subscription = await resolveSubscription({ Subscription, userId, business });
@@ -299,6 +325,18 @@ async function syncBusinessFromOnboarding({
       services: [],
       foods: [],
     });
+  } else if (sibling) {
+    const sent = new Set(Array.isArray(requestFields) ? requestFields : []);
+    for (const [onboardingField, businessField] of Object.entries(SIBLING_PROFILE_FIELDS)) {
+      if (sent.has(onboardingField)) assignIfPresent(business, businessField, businessData[businessField]);
+    }
+    if (onboarding.totalVerificationPoints !== undefined && onboarding.totalVerificationPoints !== null) {
+      business.points = businessData.points;
+    }
+    if (hasText(onboarding.badge)) business.badge = businessData.badge;
+    business.subscriptionId = businessData.subscriptionId;
+    business.subscriptionPlanId = businessData.subscriptionPlanId;
+    business.subscriptionStatus = businessData.subscriptionStatus;
   } else {
     // Never overwrite a saved value with an empty one: the onboarding record
     // is per user and may lack fields this business already has.
@@ -393,6 +431,7 @@ module.exports = {
   isBusinessSyncTargetError,
   isBusinessSyncClientError,
   hasValidGeoPoint,
+  SIBLING_PROFILE_FIELDS,
   BUSINESS_SYNC_TARGET_NOT_FOUND,
   BUSINESS_SYNC_TARGET_AMBIGUOUS,
   VENDOR_SUBSCRIPTION_REQUIRED,

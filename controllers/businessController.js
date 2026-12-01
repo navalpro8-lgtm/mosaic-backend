@@ -34,10 +34,6 @@ const {
   enrichBusinessesWithListingSnapshots,
   publishBusinessListings,
 } = require("../utils/businessListingVisibility");
-const {
-  syncBusinessFromOnboarding,
-  needsProfileBackfillFromOnboarding,
-} = require("../utils/syncBusinessFromOnboarding");
 const { sendVendorStorefrontPublishedEmail } = require("../utils/WellcomeMailer");
 const { deliverVendorOnboardingEmail } = require("../utils/vendorOnboardingEmailDelivery");
 const User = require("../models/User");
@@ -1082,7 +1078,7 @@ exports.getBusinessBySlug = async (req, res) => {
         },
       });
 
-    let business = await businessQuery().lean();
+    const business = await businessQuery().lean();
 
     if (!business) {
       return res.status(404).json({
@@ -1091,38 +1087,10 @@ exports.getBusinessBySlug = async (req, res) => {
       });
     }
 
-    // Backfill address/logo/banner for vendors onboarded before profile sync included address.
-    const onboarding = await VendorOnboardingStage1.findOne({
-      userId: req.user._id,
-    });
-    if (onboarding && needsProfileBackfillFromOnboarding(business, onboarding)) {
-      try {
-        await syncBusinessFromOnboarding({
-          userId: req.user._id,
-          onboarding,
-          Business,
-          Subscription,
-          // Backfill only the business being viewed, never a sibling.
-          businessId: String(business._id),
-        });
-        business = await businessQuery().lean();
-      } catch (backfillError) {
-        // Non-blocking by design. Log only safe metadata (error name, stable
-        // code, validation field names) — never error.message, which can echo
-        // user-provided values from Mongoose validation/cast messages.
-        console.error(
-          "[getBusinessBySlug] profile backfill sync failed:",
-          JSON.stringify({
-            errorName: backfillError?.name || 'Error',
-            code: backfillError?.code || undefined,
-            validationFields:
-              backfillError?.name === 'ValidationError' && backfillError?.errors
-                ? Object.keys(backfillError.errors)
-                : undefined,
-          })
-        );
-      }
-    }
+    // Read-only: viewing a business must never write to it. The onboarding
+    // record is per user, so a view-time "backfill" copied one business's
+    // profile (name, bio, ...) onto a sibling business. Profile data reaches a
+    // Business only through an explicit Edit Profile save for that business.
 
     // ✅ Separate subscriptionId & subscriptionPlanId from business
     const subscription = business.subscriptionId || null;

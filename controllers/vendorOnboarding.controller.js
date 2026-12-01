@@ -772,6 +772,7 @@ exports.updateBusinessProfile = async (req, res) => {
         Business,
         Subscription,
         businessId: requestedBusinessId(req),
+        requestFields: Object.keys(payload || {}),
       });
     } catch (businessError) {
       logBusinessSyncFailure(
@@ -1006,6 +1007,7 @@ exports.patchBusinessProfile = async (req, res) => {
         Business,
         Subscription,
         businessId: requestedBusinessId(req),
+        requestFields: Object.keys(payload || {}),
       });
     } catch (businessError) {
       logBusinessSyncFailure(

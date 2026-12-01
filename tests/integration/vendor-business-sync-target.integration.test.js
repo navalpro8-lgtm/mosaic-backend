@@ -108,8 +108,10 @@ test('explicit businessId: updates only that business and keeps its own subscrip
   assert.equal(String(result._id), String(service._id));
   const s = await Business.findById(service._id).lean();
   const g = await Business.findById(goods._id).lean();
-  assert.equal(s.businessName, 'Edited Name');
-  assert.equal(g.businessName, 'Vendor A Goods', 'sibling business untouched');
+  // #498 follow-up: the per-user onboarding name is not copied onto a business
+  // other than the one the onboarding record is linked to.
+  assert.equal(s.businessName, 'Vendor A Services', 'sibling keeps its own name');
+  assert.equal(g.businessName, 'Vendor A Goods', 'linked business untouched');
   assert.equal(s.listingType, 'service', 'per-user onboarding type must not change a service business');
   assert.equal(String(s.subscriptionId), String(subService._id), 'keeps its own subscription, not the newest');
   assert.equal(String((await Subscription.findById(subGoods._id).lean()).businessId), String(goods._id));
