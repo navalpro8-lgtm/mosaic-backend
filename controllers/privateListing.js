@@ -506,7 +506,9 @@ exports.getAllProducts = async (req, res) => {
 
     const productVariants = await ProductVariant.find(filters)
       .select('color label attributes sku price salePrice stock sizes isPublished images totalReviews averageRating')
-      .populate('productId', 'title description coverImage')
+      // isPublished/isActive: the vendor sees why a product is not on the
+      // storefront (draft or hidden by admin), #498 item 3.
+      .populate('productId', 'title description coverImage isPublished isActive')
       .sort(sortOption)
       .lean();
 
@@ -523,6 +525,9 @@ exports.getAllProducts = async (req, res) => {
           title: variant.productId.title,
           description: variant.productId.description,
           coverImage: variant.productId.coverImage,
+          isPublished: variant.productId.isPublished === true,
+          // Product schema default is active; only an explicit false hides it.
+          isActive: variant.productId.isActive !== false,
           variants: [],
           totalStock: 0,
           stockSummary: { in_stock: 0, low_stock: 0, out_of_stock: 0 },
