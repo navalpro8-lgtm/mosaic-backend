@@ -38,6 +38,33 @@ const ROLES = Object.freeze({
 
 const ROLE_ORDER = ['buyer', 'vendorA', 'vendorB', 'admin', 'foodVendor'];
 
+// Vendor A Goods: Edit Profile always opens with "I have my own refund policy
+// and terms = Yes" (there is no stored flag), so a verified vendor needs both
+// documents to save unchanged. These are placeholders, never real files. They
+// are stored exactly as Edit Profile sends them back ({ url, verified: false }),
+// so an unchanged save passes the verified-status guard in
+// PUT /api/vendor-onboarding/business-profile.
+const VENDOR_A_POLICY_DOCUMENTS = Object.freeze({
+  refundPolicyDocument: Object.freeze({
+    url: `${ASSET_BASE}/qa-synth-vendor-a-refund-policy.pdf`,
+    verified: false,
+  }),
+  termsDocument: Object.freeze({
+    url: `${ASSET_BASE}/qa-synth-vendor-a-terms.pdf`,
+    verified: false,
+  }),
+});
+
+const VENDOR_A_PROFILE = Object.freeze({
+  businessBio: `${NAME_PREFIX} Synthetic goods vendor for staging QA. Not a real business.`,
+  language: 'English',
+  ...VENDOR_A_POLICY_DOCUMENTS,
+});
+
+function cloneProfile(profile) {
+  return JSON.parse(JSON.stringify(profile || {}));
+}
+
 const WEEKDAY_HOURS = '9:00 AM - 5:00 PM';
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
@@ -114,7 +141,7 @@ function subscriptionEntry(key, ownerRole, businessKey) {
   };
 }
 
-function onboardingEntry(key, ownerRole, businessKey, businessType, applicationId, businessName) {
+function onboardingEntry(key, ownerRole, businessKey, businessType, applicationId, businessName, profile) {
   return {
     key,
     model: 'VendorOnboardingStage1',
@@ -139,6 +166,7 @@ function onboardingEntry(key, ownerRole, businessKey, businessType, applicationI
       submittedAt: ctx.now,
       reviewedAt: ctx.now,
       verifiedAt: ctx.now,
+      ...cloneProfile(profile),
     }),
   };
 }
@@ -360,7 +388,8 @@ function buildFixtureSpec() {
       'business.vendorA.product',
       'product',
       'MBH-SYNTH-VENDOR-A',
-      `${NAME_PREFIX} Vendor A Goods`
+      `${NAME_PREFIX} Vendor A Goods`,
+      VENDOR_A_PROFILE
     ),
     onboardingEntry(
       'onboarding.foodVendor',
@@ -482,5 +511,7 @@ module.exports = {
   ROLES,
   ROLE_ORDER,
   PRODUCTS,
+  VENDOR_A_POLICY_DOCUMENTS,
+  VENDOR_A_PROFILE,
   buildFixtureSpec,
 };
