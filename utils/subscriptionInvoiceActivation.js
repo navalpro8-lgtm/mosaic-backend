@@ -39,6 +39,16 @@ function invoiceClientSecret(invoice) {
   );
 }
 
+// Stripe's current billing period as Dates, or null. API 2025-03-31 (basil) and
+// later keep it on the subscription items; older versions on the subscription.
+function currentPeriodFromSubscription(subscription) {
+  const item = subscription?.items?.data?.[0];
+  const start = item?.current_period_start ?? subscription?.current_period_start;
+  const end = item?.current_period_end ?? subscription?.current_period_end;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  return { startDate: new Date(start * 1000), endDate: new Date(end * 1000) };
+}
+
 async function activateSubscriptionFromPaidInvoice({
   stripe,
   Subscription,
@@ -77,13 +87,31 @@ async function activateSubscriptionFromPaidInvoice({
     };
   }
 
+  // Date the plan from Stripe's billing period (#415): on first activation, and
+  // on every later paid invoice so a renewal moves endDate forward. Without a
+  // period on the subscription, the dates set at checkout are left as they were.
+  const period = currentPeriodFromSubscription(stripeSubscription);
+
   const updated = await Subscription.findOneAndUpdate(
     { _id: local._id, status: { $ne: 'active' } },
-    { $set: { status: 'active', paymentStatus: 'COMPLETED' } },
+    { $set: { status: 'active', paymentStatus: 'COMPLETED', ...(period || {}) } },
     { new: true }
   );
 
   if (!updated) {
+    if (period) {
+      // Only ever move endDate forward, so a late invoice for an older period
+      // cannot shorten the plan.
+      const renewed = await Subscription.findOneAndUpdate(
+        { _id: local._id, status: 'active', endDate: { $lt: period.endDate } },
+        { $set: { ...period, paymentStatus: 'COMPLETED' } },
+        { new: true }
+      );
+      if (renewed) {
+        logger.log?.(`Subscription ${renewed._id} renewed to ${period.endDate.toISOString()} from paid invoice ${invoice.id}`);
+        return { activated: false, reason: 'already_active', renewed: true, subscription: renewed };
+      }
+    }
     return { activated: false, reason: 'already_active', subscription: local };
   }
 
@@ -106,6 +134,7 @@ async function activateSubscriptionFromPaidInvoice({
 module.exports = {
   ACTIVE_STRIPE_SUBSCRIPTION_STATUSES,
   activateSubscriptionFromPaidInvoice,
+  currentPeriodFromSubscription,
   invoiceClientSecret,
   subscriptionIdFromInvoice,
 };
