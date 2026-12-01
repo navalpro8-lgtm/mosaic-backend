@@ -365,10 +365,10 @@ test('customer.subscription.updated activates only when its latest invoice is pa
   assert.equal(open.modelCalls.findOneAndUpdate.length, 0);
 });
 
-test('a declined first invoice keeps the record pending so checkout resumes it', async () => {
-  for (const [billingReason, expected] of [['subscription_create', 'pending'], ['subscription_cycle', 'cancelled']]) {
+test('a declined invoice records the failure but never ends the plan (#410)', async () => {
+  for (const [billingReason, status] of [['subscription_create', 'pending'], ['subscription_cycle', 'active']]) {
     const saved = [];
-    const local = { _id: 'local1', status: 'pending', paymentStatus: 'PENDING' };
+    const local = { _id: 'local1', status, paymentStatus: 'PENDING' };
     local.save = async function save() {
       saved.push({ status: this.status, paymentStatus: this.paymentStatus });
       return this;
@@ -378,7 +378,7 @@ test('a declined first invoice keeps the record pending so checkout resumes it',
       { local }
     );
     assert.equal(res.statusCode, 200);
-    assert.deepEqual(saved, [{ status: expected, paymentStatus: 'FAILED' }], billingReason);
+    assert.deepEqual(saved, [{ status, paymentStatus: 'FAILED' }], billingReason);
   }
 });
 
@@ -466,13 +466,73 @@ test('an ended Stripe subscription expires only a pending local record', async (
   }
 });
 
-test('expiry never downgrades an active plan', async () => {
-  // The update filter requires status "pending"; the real query cannot match an
-  // active record. The mock mirrors that by refusing to update active records.
-  const { res, modelCalls } = await runWebhook(
-    { type: 'customer.subscription.deleted', data: { object: { id: 'sub_own', status: 'canceled' } } },
-    { local: { _id: 'local1', status: 'active' } }
+// A model that updates active records too, to check what the active-plan path writes.
+function makeActiveModel(status) {
+  const updates = [];
+  let current = { _id: 'local1', stripeSubscriptionId: 'sub_own', status };
+  const Subscription = {
+    findOneAndUpdate: async (filter, update) => {
+      updates.push({ filter, update });
+      if (current.stripeSubscriptionId !== filter.stripeSubscriptionId || current.status !== filter.status) return null;
+      current = { ...current, ...update.$set };
+      return current;
+    },
+  };
+  return { Subscription, updates, row: () => current };
+}
+
+async function runActiveWebhook(event, { localStatus = 'active', stripeStatus }) {
+  process.env.STRIPE_SUBSCRIPTION_WEBHOOK_SECRET = 'whsec_test';
+  const model = makeActiveModel(localStatus);
+  const { client, calls } = makeStripe({ retrievedSubscription: { status: stripeStatus } });
+  const { mod } = loadWithMocks(webhookPath, { stripeClient: client, Subscription: model.Subscription });
+  const res = mockResponse();
+  const originalLog = console.log;
+  console.log = () => {};
+  try {
+    await mod.handleSubscriptionWebhook(
+      { headers: { 'stripe-signature': 't=1,v1=x' }, body: Buffer.from(JSON.stringify(event)) },
+      res
+    );
+  } finally {
+    console.log = originalLog;
+  }
+  return { res, row: model.row(), retrieves: calls.subscriptionsRetrieve };
+}
+
+test('an active plan ends when Stripe says the subscription ended (#410)', async () => {
+  const cases = [
+    ['customer.subscription.updated', 'canceled'],
+    ['customer.subscription.updated', 'unpaid'],
+    ['customer.subscription.deleted', 'canceled'],
+  ];
+  for (const [type, stripeStatus] of cases) {
+    const label = `${type}:${stripeStatus}`;
+    const { res, row, retrieves } = await runActiveWebhook(
+      { type, data: { object: { id: 'sub_own', status: stripeStatus } } },
+      { stripeStatus }
+    );
+    assert.equal(res.statusCode, 200, label);
+    assert.equal(row.status, 'cancelled', label);
+    assert.deepEqual(retrieves.map((r) => r.id), ['sub_own'], label);
+  }
+});
+
+test('a late "ended" event cannot end a plan Stripe reports active again', async () => {
+  const { res, row } = await runActiveWebhook(
+    { type: 'customer.subscription.updated', data: { object: { id: 'sub_own', status: 'unpaid' } } },
+    { stripeStatus: 'active' }
   );
   assert.equal(res.statusCode, 200);
-  assert.equal(modelCalls.findOneAndUpdate[0].filter.status, 'pending');
+  assert.equal(row.status, 'active');
+});
+
+test('past_due does not end an active plan', async () => {
+  const { res, row, retrieves } = await runActiveWebhook(
+    { type: 'customer.subscription.updated', data: { object: { id: 'sub_own', status: 'past_due' } } },
+    { stripeStatus: 'past_due' }
+  );
+  assert.equal(res.statusCode, 200);
+  assert.equal(row.status, 'active');
+  assert.equal(retrieves.length, 0);
 });

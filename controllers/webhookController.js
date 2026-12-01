@@ -376,6 +376,26 @@ async function expirePendingLocalSubscription(stripeSubscriptionId) {
   return expired;
 }
 
+// Stripe statuses after which an active local plan has ended (#410). past_due is
+// not here: Stripe is still retrying the charge, and the grace period is an open decision.
+const ENDED_FOR_ACTIVE_PLAN = new Set(['canceled', 'unpaid', 'incomplete_expired']);
+
+// Ends an active local plan only when Stripe's current subscription says it has ended.
+// Re-fetching (instead of trusting the event payload) means a late or replayed event
+// cannot end a plan that Stripe has since reactivated.
+async function endActiveLocalSubscriptionIfStripeEnded(stripeSubscriptionId) {
+  if (!stripeSubscriptionId) return null;
+  const current = await stripe.subscriptions.retrieve(stripeSubscriptionId);
+  if (!ENDED_FOR_ACTIVE_PLAN.has(current?.status)) return null;
+  const ended = await Subscription.findOneAndUpdate(
+    { stripeSubscriptionId, status: 'active' },
+    { $set: { status: 'cancelled' } },
+    { new: true }
+  );
+  if (ended) console.log(`Cancelled active subscription ${ended._id} (Stripe ${stripeSubscriptionId} is ${current.status})`);
+  return ended;
+}
+
 const handleSubscriptionWebhook = async (req, res) => {
   const sig = req.headers['stripe-signature'];
   const payload = req.body;
@@ -431,9 +451,12 @@ const handleSubscriptionWebhook = async (req, res) => {
       // Backstop for ordering: when Stripe flips the subscription to active,
       // activate from its latest invoice if (and only if) that invoice is paid.
       const updatedSubscription = event.data.object;
-      if (ENDED_STRIPE_SUBSCRIPTION_STATUSES.has(updatedSubscription?.status)) {
+      if (ENDED_FOR_ACTIVE_PLAN.has(updatedSubscription?.status)) {
         try {
-          await expirePendingLocalSubscription(updatedSubscription.id);
+          if (ENDED_STRIPE_SUBSCRIPTION_STATUSES.has(updatedSubscription.status)) {
+            await expirePendingLocalSubscription(updatedSubscription.id);
+          }
+          await endActiveLocalSubscriptionIfStripeEnded(updatedSubscription.id);
         } catch (error) {
           console.error(`Error handling ${event.type}:`, error);
           return res.status(500).send({ received: false });
@@ -465,6 +488,7 @@ const handleSubscriptionWebhook = async (req, res) => {
     case 'customer.subscription.deleted': {
       try {
         await expirePendingLocalSubscription(event.data.object?.id);
+        await endActiveLocalSubscriptionIfStripeEnded(event.data.object?.id);
       } catch (error) {
         console.error(`Error handling ${event.type}:`, error);
         return res.status(500).send({ received: false });
@@ -490,13 +514,12 @@ const handleSubscriptionWebhook = async (req, res) => {
         break;
       }
 
+      // Record the failure only. A declined FIRST invoice stays open and payable,
+      // so the record stays pending and checkout resumes the same invoice. A
+      // declined renewal does not end the plan either (#410): Stripe moves the
+      // subscription to past_due and keeps retrying, and only when it ends
+      // (canceled or unpaid) does customer.subscription.updated/deleted end it here.
       failedSub.paymentStatus = 'FAILED';
-      // A declined FIRST invoice stays open and payable: keep the record
-      // pending so checkout resumes the same invoice instead of creating a
-      // second subscription (which could lead to two paid invoices).
-      if (failedInvoice?.billing_reason !== 'subscription_create') {
-        failedSub.status = 'cancelled';
-      }
       await failedSub.save();
       console.log(`❌ Subscription payment failed: ${failedSub._id}`);
       break;
