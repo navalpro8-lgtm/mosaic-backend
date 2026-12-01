@@ -16,8 +16,15 @@ const {
 const { sendError, sendValidationError } = require('../utils/apiError');
 const {
   syncBusinessFromOnboarding,
-  isVendorSubscriptionError,
+  isBusinessSyncClientError,
 } = require('../utils/syncBusinessFromOnboarding');
+
+// The business being edited (partner "Edit profile" sends it). Optional so
+// single-business onboarding flows keep working; ownership is checked in sync.
+function requestedBusinessId(req) {
+  const value = req.body?.businessId ?? req.query?.businessId;
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
 const { validateStage1Payload } = require('../utils/vendorOnboardingValidation');
 const { deliverVendorOnboardingEmails } = require('../utils/vendorOnboardingEmailDelivery');
 const { sendVendorProfileCompleteSMS } = require('../utils/telnyxService');
@@ -764,6 +771,7 @@ exports.updateBusinessProfile = async (req, res) => {
         onboarding,
         Business,
         Subscription,
+        businessId: requestedBusinessId(req),
       });
     } catch (businessError) {
       logBusinessSyncFailure(
@@ -772,7 +780,7 @@ exports.updateBusinessProfile = async (req, res) => {
         onboarding,
         businessError
       );
-      if (isVendorSubscriptionError(businessError)) {
+      if (isBusinessSyncClientError(businessError)) {
         // Actionable conflict: the vendor's profile fields are already saved
         // on the onboarding draft above; the sync is retried on the next
         // profile save once the subscription linkage is in place.
@@ -997,6 +1005,7 @@ exports.patchBusinessProfile = async (req, res) => {
         onboarding,
         Business,
         Subscription,
+        businessId: requestedBusinessId(req),
       });
     } catch (businessError) {
       logBusinessSyncFailure(
@@ -1005,7 +1014,7 @@ exports.patchBusinessProfile = async (req, res) => {
         onboarding,
         businessError
       );
-      if (isVendorSubscriptionError(businessError)) {
+      if (isBusinessSyncClientError(businessError)) {
         // Same contract as PUT: actionable conflict, saved draft preserved,
         // vendor stays at their current stage, sync retried on next save.
         return res.status(businessError.statusCode || 409).json({

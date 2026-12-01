@@ -27,6 +27,43 @@ function isVendorSubscriptionError(error) {
   );
 }
 
+// Which Business a sync writes to. A vendor can own several businesses, but
+// the onboarding record is per user, so the target must never be guessed.
+const BUSINESS_SYNC_TARGET_NOT_FOUND = 'BUSINESS_SYNC_TARGET_NOT_FOUND';
+const BUSINESS_SYNC_TARGET_AMBIGUOUS = 'BUSINESS_SYNC_TARGET_AMBIGUOUS';
+const BUSINESS_SYNC_TARGET_NOT_FOUND_MESSAGE =
+  'Business not found or you are not authorized.';
+const BUSINESS_SYNC_TARGET_AMBIGUOUS_MESSAGE =
+  'You have more than one business. Open the business you want to update and save its profile from there.';
+
+function createBusinessSyncTargetError(code, message, statusCode, nextAction) {
+  const error = new Error(message);
+  error.name = 'BusinessSyncTargetError';
+  error.code = code;
+  error.statusCode = statusCode;
+  error.nextAction = nextAction;
+  return error;
+}
+
+function isBusinessSyncTargetError(error) {
+  return (
+    Boolean(error) &&
+    (error.code === BUSINESS_SYNC_TARGET_NOT_FOUND ||
+      error.code === BUSINESS_SYNC_TARGET_AMBIGUOUS)
+  );
+}
+
+/** Errors whose code, message and status are safe to return to the vendor. */
+function isBusinessSyncClientError(error) {
+  return isVendorSubscriptionError(error) || isBusinessSyncTargetError(error);
+}
+
+const OBJECT_ID_PATTERN = /^[a-f0-9]{24}$/i;
+
+function hasText(value) {
+  return typeof value === 'string' ? value.trim() !== '' : value !== undefined && value !== null;
+}
+
 /**
  * A Business location is safe to persist only when it is a complete GeoJSON
  * Point: type 'Point' with exactly two finite numeric coordinates.
@@ -123,16 +160,81 @@ function needsProfileBackfillFromOnboarding(business, onboarding) {
   );
 }
 
+/**
+ * Resolves the Business a profile sync may write to, scoped to its owner:
+ *  1. an explicit businessId (the business page the vendor is editing);
+ *  2. otherwise the onboarding record's own businessId, if the user owns it;
+ *  3. otherwise the owner's only business (or none yet: it will be created).
+ * Never picks one of several businesses: that wrote one vendor's profile,
+ * listing type and subscription onto a sibling business.
+ */
+async function resolveTargetBusiness({ Business, userId, businessId, onboarding }) {
+  if (businessId !== undefined && businessId !== null && businessId !== '') {
+    if (!OBJECT_ID_PATTERN.test(String(businessId))) {
+      throw createBusinessSyncTargetError(
+        BUSINESS_SYNC_TARGET_NOT_FOUND, BUSINESS_SYNC_TARGET_NOT_FOUND_MESSAGE, 404, 'reload'
+      );
+    }
+    const explicit = await Business.findOne({ _id: businessId, owner: userId });
+    if (!explicit) {
+      throw createBusinessSyncTargetError(
+        BUSINESS_SYNC_TARGET_NOT_FOUND, BUSINESS_SYNC_TARGET_NOT_FOUND_MESSAGE, 404, 'reload'
+      );
+    }
+    return { business: explicit, via: 'explicit' };
+  }
+
+  if (onboarding?.businessId) {
+    const linked = await Business.findOne({ _id: onboarding.businessId, owner: userId });
+    if (linked) return { business: linked, via: 'onboarding' };
+  }
+
+  const owned = typeof Business.countDocuments === 'function'
+    ? await Business.countDocuments({ owner: userId })
+    : 0;
+  if (owned > 1) {
+    throw createBusinessSyncTargetError(
+      BUSINESS_SYNC_TARGET_AMBIGUOUS, BUSINESS_SYNC_TARGET_AMBIGUOUS_MESSAGE, 409, 'choose_business'
+    );
+  }
+  return { business: await Business.findOne({ owner: userId }), via: 'owner' };
+}
+
+/**
+ * The newest active subscription this sync may attach: the business's own,
+ * one already linked to it, or one not linked to any business yet. A
+ * subscription that belongs to a sibling business is never taken.
+ */
+async function resolveSubscription({ Subscription, userId, business }) {
+  const newest = (query) => Subscription.findOne(query).sort({ createdAt: -1 });
+  if (!business) {
+    return (await newest({ userId, status: 'active', businessId: null })) ||
+      // No business exists yet for this owner, so no sibling can own it.
+      (await newest({ userId, status: 'active' }));
+  }
+  if (business.subscriptionId) {
+    const own = await newest({ _id: business.subscriptionId, userId, status: 'active' });
+    if (own) return own;
+  }
+  return (await newest({ userId, status: 'active', businessId: business._id })) ||
+    (await newest({ userId, status: 'active', businessId: null }));
+}
+
+function assignIfPresent(target, field, value) {
+  if (hasText(value)) target[field] = typeof value === 'string' ? value.trim() : value;
+}
+
 async function syncBusinessFromOnboarding({
   userId,
   onboarding,
   Business,
   Subscription,
+  businessId,
 }) {
-  const subscription = await Subscription.findOne({
-    userId,
-    status: 'active',
-  }).sort({ createdAt: -1 });
+  const target = await resolveTargetBusiness({ Business, userId, businessId, onboarding });
+  let business = target.business;
+
+  const subscription = await resolveSubscription({ Subscription, userId, business });
 
   // The Business schema hard-requires a real subscription linkage:
   //   - subscriptionId / subscriptionPlanId are required refs
@@ -157,8 +259,6 @@ async function syncBusinessFromOnboarding({
       'contact_support'
     );
   }
-
-  let business = await Business.findOne({ owner: userId });
 
   const businessData = {
     businessName: onboarding.businessName,
@@ -200,22 +300,33 @@ async function syncBusinessFromOnboarding({
       foods: [],
     });
   } else {
-    business.businessName = businessData.businessName;
-    business.description = businessData.description;
-    business.logo = businessData.logo;
-    business.coverImage = businessData.coverImage;
-    business.email = businessData.email;
-    business.phone = businessData.phone;
-    business.address = businessData.address;
-    business.socialLinks = {
-      ...(business.socialLinks || {}),
-      ...businessData.socialLinks,
-    };
-    business.language = businessData.language;
-    business.minorityCategories = businessData.minorityCategories;
-    business.listingType = businessData.listingType;
-    business.points = businessData.points;
-    business.badge = businessData.badge;
+    // Never overwrite a saved value with an empty one: the onboarding record
+    // is per user and may lack fields this business already has.
+    for (const field of ['businessName', 'description', 'logo', 'coverImage', 'email', 'phone', 'language']) {
+      assignIfPresent(business, field, businessData[field]);
+    }
+    if (hasAnyAddressValue(businessData.address)) {
+      const address = { ...(business.address?.toObject?.() || business.address || {}) };
+      for (const [key, value] of Object.entries(businessData.address)) {
+        if (hasText(value)) address[key] = value;
+      }
+      business.address = address;
+    }
+    const socialLinks = { ...(business.socialLinks || {}) };
+    for (const [key, value] of Object.entries(businessData.socialLinks)) {
+      if (hasText(value)) socialLinks[key] = value;
+    }
+    business.socialLinks = socialLinks;
+    if (businessData.minorityCategories.length > 0) {
+      business.minorityCategories = businessData.minorityCategories;
+    }
+    // Listing type is per business; the per-user onboarding type must not
+    // turn one of several businesses into another type.
+    if (!hasText(business.listingType)) business.listingType = businessData.listingType;
+    if (onboarding.totalVerificationPoints !== undefined && onboarding.totalVerificationPoints !== null) {
+      business.points = businessData.points;
+    }
+    if (hasText(onboarding.badge)) business.badge = businessData.badge;
     business.subscriptionId = businessData.subscriptionId;
     business.subscriptionPlanId = businessData.subscriptionPlanId;
     business.subscriptionStatus = businessData.subscriptionStatus;
@@ -233,9 +344,12 @@ async function syncBusinessFromOnboarding({
 
   await business.save();
 
+  // Link the per-user onboarding record only when it has no valid link yet;
+  // editing a second business must not move it.
   if (
     !onboarding.businessId ||
-    onboarding.businessId.toString() !== business._id.toString()
+    (target.via === 'owner' &&
+      onboarding.businessId.toString() !== business._id.toString())
   ) {
     onboarding.businessId = business._id;
     // Single-field $set (like the Subscription link below): a full save()
@@ -256,10 +370,9 @@ async function syncBusinessFromOnboarding({
   // Keep the reverse linkage in sync so subscription → business lookups work.
   // Single-field $set (via updateOne) avoids revalidating unrelated legacy
   // subscription fields that full-document save() would trip over.
-  if (
-    !subscription.businessId ||
-    subscription.businessId.toString() !== business._id.toString()
-  ) {
+  // resolveSubscription only returns this business's subscription or an
+  // unlinked one, so this links, and never moves, a subscription.
+  if (!subscription.businessId) {
     await Subscription.updateOne(
       { _id: subscription._id },
       { $set: { businessId: business._id } }
@@ -277,7 +390,11 @@ module.exports = {
   buildSocialLinksFromOnboarding,
   normalizeMinorityCategories,
   isVendorSubscriptionError,
+  isBusinessSyncTargetError,
+  isBusinessSyncClientError,
   hasValidGeoPoint,
+  BUSINESS_SYNC_TARGET_NOT_FOUND,
+  BUSINESS_SYNC_TARGET_AMBIGUOUS,
   VENDOR_SUBSCRIPTION_REQUIRED,
   VENDOR_SUBSCRIPTION_INVALID,
   VENDOR_SUBSCRIPTION_REQUIRED_MESSAGE,

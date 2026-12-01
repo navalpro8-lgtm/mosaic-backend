@@ -1102,6 +1102,8 @@ exports.getBusinessBySlug = async (req, res) => {
           onboarding,
           Business,
           Subscription,
+          // Backfill only the business being viewed, never a sibling.
+          businessId: String(business._id),
         });
         business = await businessQuery().lean();
       } catch (backfillError) {
